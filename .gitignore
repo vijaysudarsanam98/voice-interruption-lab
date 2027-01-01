@@ -9,3 +9,5 @@ runs/
 .DS_Store
 .voice-tls/
 models/
+ios/VoiceLab/Connection.json
+xcuserdata/
