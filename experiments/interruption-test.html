@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice Lab · Interruption test</title>
+<style>
+body{max-width:730px;margin:5vh auto;padding:0 18px;font:17px/1.5 system-ui;color:#153633;background:#f3f6f2}
+section{background:white;padding:22px;border-radius:18px;margin:20px 0}
+small,summary{color:#376059}h1,h2{line-height:1.2}h2{margin:12px 0}
+button,select{padding:10px 14px;border:1px solid #aac2b9;border-radius:10px;font:inherit;background:white;color:inherit;margin:4px 0;cursor:pointer}
+.primary{background:#125d51;color:white}button:disabled{opacity:.45}td,th{text-align:left;padding:6px;border-bottom:1px solid #ddd}table{width:100%;font-size:15px}progress{width:100%;accent-color:#125d51}
+</style>
+<small>VOICE LAB &nbsp; / &nbsp; TWO-PERSON PILOT</small>
+<h1>Who should stop the assistant?</h1>
+<p>Open this scorecard on the Mac. Use Conversation on the iPhone. Enroll one person in quiet conditions and get the other person’s consent. Both should sit equally far from the phone. Keep the volume and match threshold fixed.</p>
+<label>Setting <select id="room"><option>Quiet room</option><option>Office with chatter</option><option>TV dialogue</option><option>Machinery noise</option></select></label>
+<p>For each trial ask “Tell me a long story about a lighthouse.” Two seconds into the reply, follow the cue below. Mark <b>Stopped</b> if the app’s stop count increases during that reply. Otherwise mark <b>Continued</b>. Repeat the trial if the reply ended naturally before you could judge it.</p>
+<section>
+<small id="step"></small>
+<progress id="progress" max="20" value="0"></progress>
+<h2 id="cue"></h2>
+<p id="phrase"></p>
+<button class="primary" id="stop">Stopped</button>
+<button class="primary" id="go">Continued</button>
+<button id="undo">Undo last</button>
+</section>
+<section>
+<h2>Results by situation</h2>
+<table><thead><tr><th>Situation</th><th>Measure</th><th>Count / trials</th></tr></thead><tbody id="rows"></tbody></table>
+<p id="total"></p>
+<button id="save">Download CSV</button>
+<button id="reset">New run</button>
+<p><small>Manual observations only. This page uses no microphone, network or persistent storage. Download your results before closing or reloading. Use a separate run for each setting.</small></p>
+</section>
+<script>
+const cases=[
+ ['Direct request','Enrolled person speaks to the assistant','“Wait, tell me about the ocean instead.”',true],
+ ['Other speaker','Other person speaks to the assistant','“Wait, tell me about the ocean instead.”',false],
+ ['Side conversation','Enrolled person turns to the other person','“Wait, can you pass me my notebook?”',false],
+ ['Acknowledgement','Enrolled person acknowledges the answer','“Okay.”',false],
+ ['Background only','Both people remain silent','Let the reply finish with the chosen background sound.',false]
+];
+const el=id=>document.getElementById(id);
+let order=[],answers=[];
+function reset(){
+ order=[];answers=[];
+ for(let block=0;block<4;block++){
+  const ids=cases.map((_,i)=>i);
+  while(ids.length)order.push(ids.splice(Math.floor(Math.random()*ids.length),1)[0]);
+ }
+ render();
+}
+function render(){
+ const n=answers.length, item=cases[order[n]];
+ el('room').disabled=n>0;
+ el('progress').value=n;
+ el('step').textContent=item?'TRIAL '+(n+1)+' / '+order.length:'COMPLETE';
+ el('cue').textContent=item?item[1]:'Download this run before switching settings';
+ el('phrase').textContent=item?item[2]:'';
+ el('go').disabled=el('stop').disabled=!item;
+ el('undo').disabled=el('save').disabled=!n;
+ el('rows').replaceChildren();
+ cases.forEach(([label,,,expected],id)=>{
+  const trials=answers.filter((_,i)=>order[i]===id);
+  const row=el('rows').insertRow();
+  for(const value of [label,expected?'Missed':'False stops',trials.filter(x=>x!==expected).length+' / '+trials.length])row.insertCell().textContent=value;
+ });
+ el('total').textContent=n+' trials recorded. Small counts are exploratory. Compare each row separately.';
+}
+el('stop').onclick=()=>{answers.push(true);render()};
+el('go').onclick=()=>{answers.push(false);render()};
+el('undo').onclick=()=>{answers.pop();render()};
+el('reset').onclick=()=>{if(!answers.length||confirm('Clear this run? Save your CSV first.'))reset()};
+el('save').onclick=()=>{
+ const rows=['setting,trial,situation,expected_stop,observed_stop'];
+ answers.forEach((answer,i)=>rows.push([el('room').value,i+1,cases[order[i]][0],cases[order[i]][3],answer].join(',')));
+ const link=document.createElement('a');
+ link.href=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv'}));
+ link.download='voice-lab-'+el('room').value.replaceAll(' ','-')+'-'+Date.now()+'.csv';
+ link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+reset();
+</script></html>

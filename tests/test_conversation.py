@@ -101,3 +101,63 @@ def test_phone_duplex(session, tmp_path):
             c.ended = 2
             c.check_reply()
             assert not c.player and not c.outbox
+
+
+def test_verified_side_request_leaves_playback_and_history_alone(session):
+    c = session
+    c.player = SimpleNamespace(stream=None, stop=False)
+    c.words = "Wait"
+    assert not c.gate(False)
+    c.words = "Wait, could you pass me my notebook?"
+    assert not c.gate(True)
+    assert c.intent == chat.Intent.SIDE
+    assert not c.player.stop and not c.history and not c.pending and not c.count
+    c.words = "Wait, tell me about the ocean instead"
+    assert c.gate(False)
+    assert c.gate(True)
+    assert c.count == 1 and len(c.history) == 1
+
+
+@pytest.mark.parametrize(
+    "decision", [chat.Intent.SIDE, chat.Intent.REQUEST, chat.Intent.UNSURE]
+)
+def test_ambiguous_turn_acts_only_after_classification(session, monkeypatch, decision):
+    c = session
+    monkeypatch.setattr(chat, "classify", lambda *args: decision)
+    c.player = SimpleNamespace(stream=None, stop=False)
+    c.words = "About the last one"
+    assert not c.gate(True)
+    assert c.player and not c.history
+    c.checking.result(timeout=1)
+    c.check_intent()
+    assert c.intent == decision
+    accepted = decision == chat.Intent.REQUEST
+    assert bool(c.history) == bool(c.pending) == bool(c.count) == accepted
+    assert bool(c.player) != accepted
+
+
+def test_late_decision_after_audio_gap_is_discarded(session):
+    from concurrent.futures import Future
+
+    c = session
+    c.armed = c.speaker.reference = True
+    c.player = SimpleNamespace(stream=None, stop=False)
+    stale = c.checking = Future()
+    stale.set_running_or_notify_cancel()
+    c.frame(np.zeros(512), 0, True)
+    stale.set_result(chat.Intent.REQUEST)
+    c.check_intent()
+    assert not c.history and not c.pending and c.player
+
+
+def test_expired_check_cannot_stop_reply(session):
+    from concurrent.futures import Future
+
+    c = session
+    c.player = SimpleNamespace(stream=None, stop=False)
+    c.checking = Future()
+    c.checking.set_result(chat.Intent.REQUEST)
+    c.deadline = 0
+    c.check_intent()
+    assert c.intent == chat.Intent.UNSURE
+    assert not c.history and not c.pending and c.player

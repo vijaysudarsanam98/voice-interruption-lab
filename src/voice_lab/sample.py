@@ -23,7 +23,8 @@ class Sample:
                         "Samantha",
                         "I am setting up my voice today. I like to ask questions about the world and learn how things work.",
                     ),
-                    ("Daniel", "Can you bring me a glass of water please?"),
+                    ("Daniel", "What is the capital city of France?"),
+                    ("Samantha", "Wait, can you pass me my notebook?"),
                     ("Samantha", "What is the capital city of France?"),
                 ]
             ):

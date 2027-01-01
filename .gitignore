@@ -11,3 +11,5 @@ runs/
 models/
 ios/VoiceLab/Connection.json
 xcuserdata/
+
+ios/VoiceLab/InterruptionDemo*.mp4

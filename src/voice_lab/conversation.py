@@ -1,8 +1,6 @@
 """Wake-word-free phone conversation, separate from scored playback trials."""
 
 import json
-import re
-import subprocess
 import tempfile
 import time
 from collections import deque
@@ -14,9 +12,11 @@ from uuid import uuid4
 import numpy as np
 
 from .experiment import log
+from .intent import Intent, classify, decide
 from .interruption import Policy
 from .playback import Playback
 from .speaker import Speaker
+from .speech import synthesize
 from .transcript import MAX_PHRASE_FRAMES, Captions, PhraseCaptions
 from .vad import Silero
 
@@ -49,28 +49,27 @@ def answer(history):
 
 ENROLL_FRAMES = 125
 PAUSE_FRAMES = 18
-ACK = {"hmm", "hm", "uh huh", "mm", "mhm", "okay", "ok", "um", "uh", "huh"}
-STOP = {"stop", "wait", "pause", "please stop", "stop please"}
 
 
 def generate(history):
     text = answer(history)
     if not text:
         raise ValueError("No reply from the local model")
-    with tempfile.TemporaryDirectory() as temp:
-        path = Path(temp) / "reply.aiff"
-        subprocess.run(
-            ["say", "-o", str(path)],
-            input=text.replace("[[", ""),
-            text=True,
-            check=True,
-            timeout=15,
-        )
-        return text, path.read_bytes()
+    return text, synthesize(text)
 
 
 class Conversation:
-    def __init__(self, model, output, silent, settings, publish):
+    def __init__(
+        self,
+        model,
+        output,
+        silent,
+        settings,
+        publish,
+        *,
+        generate_reply=None,
+        log_event=log,
+    ):
         if model is None:
             raise RuntimeError("Install the English transcript model first")
         self.model = model
@@ -84,7 +83,11 @@ class Conversation:
         self.vad = Silero()
         self.id = uuid4().hex[:12]
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.generate_reply = generate_reply or generate
+        self.log_event = log_event
         self.history = []
+        self.checking = None
+        self.intent = None
         self.pending = self.player = self.caption = None
         self.enrollment = []
         self.before = deque(maxlen=10)
@@ -145,6 +148,7 @@ class Conversation:
                 self.player.stream.start()
 
     def gate(self, final):
+        self.intent = None
         audio = np.concatenate(self.phrase[: len(self.phrase) - self.quiet])
         if len(audio) < 6400:
             self.notice = "Too short to verify"
@@ -153,23 +157,52 @@ class Conversation:
         if self.similarity < self.speaker.minimum:
             self.notice = "Voice mismatch · ignored"
             return False
-        words = " ".join(re.findall(r"[a-z0-9]+", self.words.lower()))
-        if not words or words in ACK:
-            self.notice = "No request recognized"
+        decision = decide(self.words, final, self.reply)
+        if decision == Intent.CHECK:
+            self.checking = self.pool.submit(classify, MODEL, self.words, self.reply)
+            self.deadline = time.monotonic() + 4
+        return self.apply_intent(decision, final)
+
+    def discard_check(self):
+        if self.checking:
+            if self.recent and self.recent[0]["decision"] == Intent.CHECK.value:
+                self.recent[0] = {
+                    **self.recent[0],
+                    "decision": "Intent check superseded",
+                }
+            self.checking.cancel()
+            self.checking = None
+
+    def check_intent(self):
+        if not self.checking:
+            return
+        if time.monotonic() >= self.deadline:
+            self.discard_check()
+            decision = Intent.UNSURE
+        elif self.checking.done():
+            decision = self.checking.result()
+            self.checking = None
+        else:
+            return
+        self.apply_intent(decision, True)
+        if self.recent:
+            self.recent[0] = {"text": self.words, "decision": self.notice}
+
+    def apply_intent(self, decision, final):
+        self.intent = decision
+        self.notice = decision.value
+        if decision not in {Intent.REQUEST, Intent.STOP}:
             return False
-        if not final and (len(words.split()) < 2 and words not in STOP):
-            return False
-        self.notice = "Voice matched"
         if self.player:
             now = time.monotonic()
             self.cancel_reply()
             self.count += 1
-            log(
+            self.log_event(
                 dict(
                     event="conversation_interrupt",
                     id=self.id,
                     monotonic_s=now,
-                    reason="matched_speaker",
+                    reason=decision.name.lower(),
                     similarity=self.similarity,
                     threshold=self.speaker.minimum,
                     decision_ms=(now - self.start) * 1000,
@@ -177,12 +210,11 @@ class Conversation:
             )
         if final:
             self.cancel_reply()
-            if words in STOP:
-                self.notice = "Stopped · listening"
+            if decision == Intent.STOP:
                 return True
             self.history = self.history[-6:] + [{"role": "user", "content": self.words}]
             self.reply = ""
-            self.pending = self.pool.submit(generate, self.history.copy())
+            self.pending = self.pool.submit(self.generate_reply, self.history.copy())
         return True
 
     def finish_caption(self):
@@ -195,6 +227,8 @@ class Conversation:
 
     def frame(self, chunk, probability, gap):
         if gap:
+            self.discard_check()
+            self.intent = None
             self.before.clear()
             self.policy.count = 0
             self.finish_caption()
@@ -229,6 +263,9 @@ class Conversation:
             self.before.append(chunk.copy())
             if not self.policy.update(probability):
                 return
+            # A late classification must never act on a newer phrase.
+            self.discard_check()
+            self.intent = None
             self.caption = self.caption_type(self.model).__enter__()
             self.phrase = list(self.before)
             self.before.clear()
@@ -258,6 +295,7 @@ class Conversation:
                 p = self.vad.score(chunk)
                 self.check_reply()
                 self.frame(chunk, p, gap)
+                self.check_intent()
                 now = time.monotonic()
                 if now < self.next_update:
                     continue
@@ -273,7 +311,7 @@ class Conversation:
                     status = "Speaking"
                 elif self.caption:
                     status = "Hearing speech"
-                elif self.pending:
+                elif self.checking or self.pending:
                     status = "Thinking"
                 self.publish(
                     dict(
@@ -284,6 +322,7 @@ class Conversation:
                         partial=self.caption is not None,
                         answer=self.reply,
                         caption_notice=self.notice,
+                        intent=self.intent.name.lower() if self.intent else None,
                         similarity=self.similarity,
                         interruptions=self.count,
                         enrollment=1
@@ -305,6 +344,7 @@ class Conversation:
                     )
                 )
         finally:
+            self.discard_check()
             self.cancel_reply()
             self.finish_caption()
             self.pool.shutdown(wait=False, cancel_futures=True)

@@ -4,6 +4,33 @@ The iPhone interface offers a wake-word-free conversation with a session-enrolle
 
 **Want to contribute?** [Run the tests and pick a first pull request](CONTRIBUTING.md). The Python tests work without an iPhone or downloaded speech models.
 
+## Render the two-voice demo
+
+On macOS, install FFmpeg, the CAM++ speaker model and English Moonshine models below. Make sure the Samantha, Daniel and Karen voices are available to `say`. Start local Ollama with the chat model installed for any ambiguous turns. From the repository root run
+
+```sh
+uv run --locked --with pillow python experiments/voice_demo.py
+```
+
+The demo sends synthetic speech through the conversation backend in 32 ms frames. Samantha enrolls in quiet conditions. Simulated motor noise starts before the first question. Daniel and Samantha make the same request during playback, with a side conversation in between. The assistant has two scripted replies so the interruption window stays consistent. The backend chooses whether to stop and whether to start a reply.
+
+Open `runs/demo/voice-lab.mp4` for the stereo replay or `voice-lab-silent.mp4` in the same folder for the visuals alone. The captions show scripted lines. The waveforms, live match scores and decisions come from the run. The last slide uses final scores, which can differ from the partial scores at interruption. The mic and assistant are mixed only for export. This test excludes phone latency, acoustic echo and actual industrial recordings.
+
+Use `--capture-only` to record the two-channel PCM file and JSON trace, or `--render-only` to rebuild the video from them. A new run replaces the previous files under `runs/demo`. Keep the generated voices private unless you have rights to distribute them.
+
+## Male voice playback
+
+The prerecorded demo and live conversations use different voices. To reproduce the live setup, install the local Kokoro English speech model on the Mac, then start the backend as usual. No speech service or API key is needed.
+
+```sh
+mkdir -p models
+model=kokoro-int8-multi-lang-v1_0
+curl -fL --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$model.tar.bz2" -o models/kokoro.tar.bz2
+tar -xjf models/kokoro.tar.bz2 -C models
+```
+
+The native app lists bundled clips under **Watch demo**. Use `ios/VoiceLab/InterruptionDemo.mp4` for Original and `ios/VoiceLab/InterruptionDemoMiles.mp4` for Miles. The alternate render uses `--miles` and its own private take in `runs/demo-miles/voice/assistant.wav`. Rebuild after changing bundled clips. This local movie plays without the microphone or backend. To bundle your own render, copy the MP4 to that path before building. The optional `--male` render uses a private timed recording at `runs/demo-male/voice/assistant.wav` which is excluded from Git.
+
 ## Run the native iPhone app from Xcode
 
 Use the Mac setup and model downloads under **Conversation setup**. Connect the iPhone to Xcode and keep both devices on the same private Wi-Fi. USB is for installation and debugging. The app uses a secure WebSocket over Wi-Fi for audio.
@@ -22,7 +49,7 @@ Each server start writes the private session key, address and public CA to the i
 
 When you run `uv run voice-lab phone --talk`, open the **Mac monitor** link printed by Python in your Mac browser. The monitor listens on loopback only, one port above the phone server (8766 by default). Use the full link including its private session key. Scan the QR code on the monitor with the iPhone to load the current conversation page.
 
-**Run two-voice test** uses local synthetic English audio. It enrolls Samantha, tests Daniel as the other speaker, then asks a question in Samantha’s voice. It runs the real local models with playback muted. Wait for Sample complete before starting the phone mic. Sample results remain visible until another session starts. The model indicator polls Ollama. Loaded means the model is resident in memory. Thinking means the conversation worker is waiting for a response or speech synthesis.
+**Run two-voice test** uses local synthetic English audio. It enrolls Samantha. Daniel asks about France, Samantha asks someone to pass a notebook, and Samantha repeats the France question. Look for a speaker mismatch, an ignored side conversation and an accepted request, in that order. It runs the real local models with playback muted. Wait for Sample complete before starting the phone mic. Sample results remain visible until another session starts. The model indicator polls Ollama. Loaded means the model is resident in memory. Thinking means the conversation worker is waiting for a response or speech synthesis.
 
 For the real microphone, choose Conversation, tap Talk and speak. Watch the input meter, recognized English words, speaker score and reply on the Mac. The display clears when the conversation stops. The scripted interruption trial uses a predefined response and does not call the chat model.
 
@@ -44,11 +71,21 @@ uv run voice-lab phone --talk
 
 Choose **Conversation**, tap **Talk · Enroll voice**, and read the displayed passage alone. Keep speaking until the progress bar fills (four seconds of voiced frames), then pause. Ask a question when the page says Ready. No wake word is required. Tap Mute to stop and discard the voice profile. Keep Safari visible. A fresh connection requires new enrollment. Anyone who holds the session link can start a new session and enroll, so treat the link as private.
 
-The Python loop checks 16 kHz speech against the current voice embedding. It uses a configurable cosine similarity threshold (initially 0.50, uncalibrated). During playback it checks candidate interruptions after roughly one second of buffered audio and again on longer speech. It checks the complete utterance after about 576 ms of silence before submitting recognized text to local Ollama. Exact short acknowledgements such as “okay” and “hmm” are skipped. A matched standalone “stop” or “wait” stops speech without requesting an answer. The Mac uses `say` for replies. Up to six recent conversation messages provide context.
+The Python loop checks 16 kHz speech against the current voice embedding. It uses a configurable cosine similarity threshold (initially 0.50, uncalibrated). During playback it checks candidate interruptions after roughly one second of buffered audio and again on longer speech. It checks the complete utterance after about 576 ms of silence before submitting recognized text to local Ollama. Exact short acknowledgements such as “okay” and “hmm” are skipped. A matched standalone “stop” or “wait” stops speech without requesting an answer. The Mac uses Kokoro Michael for live replies when installed and falls back to macOS Daniel. Up to six recent conversation messages provide context.
 
 Test with headphones first. Have another person ask a question during an answer, then interrupt with your own voice. Compare the displayed match scores. Raise the threshold for false matches, lower it for frequent rejections, then start a fresh session. The transcript can display speech that was ignored. Anyone nearby may appear in the transcript, so get their consent. Only accepted turns enter chat history. The project logs interruption timing and similarity without saving voiceprints or chat text. Conversation events are excluded from scripted trial metrics.
 
-This is a research heuristic, unsuitable for identity authentication. Short words, simultaneous talk, replayed voices and acoustic leakage can defeat the match. It cannot distinguish your own side conversations from requests or separate overlapping speakers. Mac playback and iPhone capture have separate clocks and no shared echo reference.
+This is a research heuristic, unsuitable for identity authentication. Short words, simultaneous talk, replayed voices and acoustic leakage can defeat the match. It estimates who you are talking to from English transcripts and context. It cannot see where you are facing or separate overlapping voices. Mac playback and iPhone capture have separate clocks and no shared echo reference.
+
+## Test who the assistant listens to
+
+Conversation mode on both clients checks the enrolled voice first. The Mac then uses English wording and the last assistant reply to estimate whether the speaker wants the assistant to respond. During playback a clear request such as “Explain that again” can stop the reply before the sentence ends. A draft like “Wait” stays undecided until the pause because it could become “Wait, can you pass me my notebook?” A standalone “wait” stops playback without requesting a new answer.
+
+For ambiguous completed phrases, a background task asks local Ollama for a yes/no decision. The microphone keeps streaming. Only accepted requests enter chat history. Unrecognized labels, unavailable classification, a four-second deadline, an audio gap or a newer phrase cause the pending decision to be discarded. Rejected speech may still appear on screen. To explicitly address the assistant, start a request with “Assistant”. Voice verification still applies.
+
+Try a long story with a consenting partner. Have your partner interrupt, ask your partner for a notebook, then redirect the story yourself. Watch the decision beside the transcript and the stop count. Open [the manual scorecard](experiments/interruption-test.html) locally for shuffled trials and a CSV download. Conversation trials are separate from the scripted report.
+
+This is experimental. A side question that sounds like a direct request can stop playback. Early stops based on drafts cannot be undone, and waiting for a pause adds latency. Clear the session and enroll again to reset context.
 
 ## Talk from an iPhone
 

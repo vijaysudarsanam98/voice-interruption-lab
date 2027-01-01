@@ -97,7 +97,7 @@ async function refresh(){
  box.style.color=s.partial?'#bfd7cf':'';
  el('answer').textContent=s.answer||(scripted?'Scripted playback · no AI reply':'Waiting for a matched question…');
  el('notice').textContent=[s.partial?'Live draft':'',s.caption_notice,s.similarity==null?'':'Voice match '+s.similarity.toFixed(2)].filter(Boolean).join(' · ');
- el('guide').textContent=s.error||(s.sample?'Sample only · Samantha enrolls, Daniel asks for water, then Samantha asks about France.':scripted?'Select Conversation on your iPhone to use the local AI.':inactive?'Scan the QR code to start, or run a silent test here.':s.status==='Enrolling'?'Keep reading the passage on your phone until the bar fills.':s.status==='Pause briefly'?'Pause now.':s.status==='Listening'?'Ask a question without a wake word.':'');
+ el('guide').textContent=s.error||(s.sample?'Sample only · Daniel and Samantha ask the same question. Samantha also asks a bystander for a notebook.':scripted?'Select Conversation on your iPhone to use the local AI.':inactive?'Scan the QR code to start, or run a silent test here.':s.status==='Enrolling'?'Keep reading the passage on your phone until the bar fills.':s.status==='Pause briefly'?'Pause now.':s.status==='Listening'?'Ask a question without a wake word.':'');
  showHistory(s);
  }catch(e){el('state').textContent='Disconnected';el('check').disabled=true;el('guide').textContent=e.message}
  setTimeout(refresh,180)

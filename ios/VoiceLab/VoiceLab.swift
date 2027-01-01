@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import SwiftUI
 
 struct Connection: Decodable {
@@ -189,10 +190,50 @@ final class Call: ObservableObject {
     }
 }
 
+private struct DemoPlayer: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer
+
+    init(url: URL) {
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        NavigationStack {
+            VideoPlayer(player: player)
+                .navigationTitle("Interruption demo")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { dismiss() } }
+                .onAppear {
+                    let audio = AVAudioSession.sharedInstance()
+                    try? audio.setCategory(.playback, mode: .moviePlayback)
+                    try? audio.setActive(true)
+                    player.play()
+                }
+                .onDisappear {
+                    player.pause()
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                }
+        }
+    }
+}
+
 @main
 struct VoiceLab: App {
     @Environment(\.scenePhase) var phase
     @StateObject private var call = Call()
+    private struct Demo: Identifiable {
+        let title: String
+        let url: URL
+        var id: URL { url }
+    }
+    private let demos: [Demo] = [
+        ("Original", "InterruptionDemo"),
+        ("Miles", "InterruptionDemoMiles")
+    ].compactMap { title, name in
+        Bundle.main.url(forResource: name, withExtension: "mp4").map { Demo(title: title, url: $0) }
+    }
+    @State private var selectedDemo: Demo?
 
     var body: some Scene {
         WindowGroup {
@@ -206,6 +247,16 @@ struct VoiceLab: App {
                     ProgressView(value: state.enrollment ?? 0)
                 }
                 if !call.running {
+                    if !demos.isEmpty {
+                        Menu {
+                            ForEach(demos) { demo in
+                                Button(demo.title) { selectedDemo = demo }
+                            }
+                        } label: {
+                            Label("Watch demo", systemImage: "play.circle.fill")
+                        }
+                        .sheet(item: $selectedDemo) { demo in DemoPlayer(url: demo.url) }
+                    }
                     Text("Voice match threshold   \(call.threshold, specifier: "%.2f")")
                     Slider(value: $call.threshold, in: 0.25...0.9, step: 0.05)
                 }
