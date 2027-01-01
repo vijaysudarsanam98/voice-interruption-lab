@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice Lab · Live monitor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e1818;color:#eff7ef;font:16px/1.45 system-ui}
+main{max-width:1120px;margin:auto;padding:4vh 4vw}header,.row{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+small,.tag{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:1px;text-transform:uppercase;color:#99c6b7}
+h1{font-size:clamp(28px,4vw,44px);margin:4px 0 20px;letter-spacing:-1.5px}
+.grid{display:grid;grid-template-columns:1fr 290px;gap:20px}
+article,aside{background:#192a29;border:1px solid #2b413e;padding:22px;border-radius:20px}
+article{margin-bottom:14px}aside{text-align:center;align-self:start}
+img{width:212px;max-width:100%;background:white;border-radius:12px;margin:12px 0 0}
+p{color:#b3c8c4;margin:.55rem 0 1rem}button{background:#a9f5ce;color:#10312b;font:600 16px system-ui;border:0;border-radius:12px;padding:13px 18px;width:100%;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+#state{background:#223e38;color:#adf3d0;padding:6px 14px;border-radius:30px}
+.words{font-size:clamp(20px,2.2vw,27px);min-height:2.7em;overflow-wrap:anywhere;margin:10px 0;max-height:7em;overflow:auto}
+#answer{color:#a9efce}#guide{color:#ffe0af}progress{width:100%;height:12px;accent-color:#acf6cc}
+#notice{color:#ffd691}#stats{font:14px monospace;color:#b3c8c4}
+@media(max-width:760px){.grid{grid-template-columns:1fr}main{padding:16px}}
+</style>
+<main>
+<header><small>Voice Lab / Mac monitor</small><strong id="state">Connecting…</strong></header>
+<h1 id="mode">Live conversation</h1>
+<div class="grid">
+<div>
+<article>
+<div class="row"><small id="source">iPhone input</small><span id="stats"></span></div>
+<progress id="meter" max="60" value="0"></progress>
+<div class="words" id="words">Waiting for audio…</div>
+<div id="notice"></div>
+<div id="enroll" hidden><small>Enrolling voice</small><progress id="progress" max="1"></progress></div>
+</article>
+<article>
+<div class="row"><small>Agent reply</small><span id="model">Checking Ollama…</span></div>
+<div class="words" id="answer">Waiting for a matched question…</div>
+</article>
+<p id="guide"></p>
+<div id="history"></div>
+</div>
+<aside>
+<small>Connect your iPhone</small><br>
+<img id="qr" alt="Scan to open Voice Lab on iPhone">
+<p>Scan on the same Wi-Fi. Tap <b>Talk · Enroll voice</b> and read the passage alone. Pause, then ask a question.</p>
+<button id="check" disabled>Run two-voice test</button>
+<p>Uses synthetic speech and local AI. No microphone or audible playback.</p>
+<div class="tag" id="asr"></div>
+</aside>
+</div>
+</main>
+<script>
+const el=id=>document.getElementById(id), key=location.hash.slice(1);
+async function request(path,method='GET'){
+ const r=await fetch('/'+path,{method,headers:{'X-Key':key},cache:'no-store'});
+ if(!r.ok)throw Error(r.status===403?'Open the latest monitor link.':'Request failed. Check the server.');
+ return r;
+}
+request('qr').then(r=>r.blob()).then(b=>el('qr').src=URL.createObjectURL(b)).catch(e=>el('guide').textContent=e.message);
+async function model(){
+ try{
+ const m=await (await request('model')).json();
+ el('model').textContent=m.name+' · '+m.status;
+ }catch{el('model').textContent='Model status unavailable'}
+ setTimeout(model,2000)
+}
+function showHistory(s){
+ const history=el('history');
+ const past=(s.recent||[]).slice(s.partial?0:1);
+ if(history.dataset.last===JSON.stringify(past))return;
+ history.dataset.last=JSON.stringify(past);
+ history.replaceChildren();
+ for(const item of past){
+  const row=document.createElement('p'),label=document.createElement('small');
+  label.textContent=item.decision;
+  row.append(label,document.createElement('br'),item.text);
+  history.append(row);
+ }
+}
+async function refresh(){
+ try{
+ const s=await (await request('state')).json();
+ const inactive=['Ready','Stopped','Complete','Sample complete','Error'].includes(s.status);
+ const scripted=!s.chat&&!inactive&&s.status!=='Preparing';
+ el('state').textContent=s.status;
+ el('mode').textContent=s.sample?'Synthetic voice test':scripted?'Scripted trial':'Live conversation';
+ el('source').textContent=s.sample?'Synthetic input':scripted?'Trial input':inactive?'iPhone · disconnected':'iPhone · receiving';
+ el('asr').textContent=s.asr?(scripted?'Zipformer':s.chat_model)+' · English':'Transcript model missing';
+ el('check').disabled=!inactive;
+ el('meter').value=(s.db??-60)+60;
+ el('stats').textContent=inactive?'':('VAD '+Math.round((s.probability||0)*100)+'% · Drops '+(s.drops||0));
+ el('enroll').hidden=s.status!=='Enrolling';
+ el('progress').value=s.enrollment||0;
+ const box=el('words');
+ const words=s.transcript||(s.partial?'Listening…':'Waiting for speech…');
+ if(box.textContent!==words){box.textContent=words;box.scrollTop=box.scrollHeight}
+ box.style.color=s.partial?'#bfd7cf':'';
+ el('answer').textContent=s.answer||(scripted?'Scripted playback · no AI reply':'Waiting for a matched question…');
+ el('notice').textContent=[s.partial?'Live draft':'',s.caption_notice,s.similarity==null?'':'Voice match '+s.similarity.toFixed(2)].filter(Boolean).join(' · ');
+ el('guide').textContent=s.error||(s.sample?'Sample only · Samantha enrolls, Daniel asks for water, then Samantha asks about France.':scripted?'Select Conversation on your iPhone to use the local AI.':inactive?'Scan the QR code to start, or run a silent test here.':s.status==='Enrolling'?'Keep reading the passage on your phone until the bar fills.':s.status==='Pause briefly'?'Pause now.':s.status==='Listening'?'Ask a question without a wake word.':'');
+ showHistory(s);
+ }catch(e){el('state').textContent='Disconnected';el('check').disabled=true;el('guide').textContent=e.message}
+ setTimeout(refresh,180)
+}
+el('check').onclick=async()=>{
+ el('check').disabled=true;
+ try{await request('check','POST')}catch(e){el('guide').textContent=e.message}
+};
+refresh();model()
+</script>
+</html>

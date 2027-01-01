@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Voice Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101919;color:#f0f5ec;font:16px/1.45 system-ui}
+main{max-width:480px;margin:auto;padding:26px 18px 60px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{color:#a5eacd;letter-spacing:2px;font:bold 12px monospace}
+h1{font-size:30px;letter-spacing:-1px;margin:16px 0 6px}
+p,label,small{color:#bdcbc8;font-size:14px}label{display:block;flex:1;min-width:0;margin:8px 0}
+section{background:#1d2c2c;padding:18px;border-radius:20px;margin:18px 0}
+input,select,button{font:inherit;font-size:16px;width:100%;min-width:0;padding:12px;border:1px solid #46605a;border-radius:12px;color:white;background:#1d2c2c;margin-top:5px}
+button{cursor:pointer;font-weight:650}button.primary{background:#aff4ce;color:#102619;border:none;flex:2}button:disabled{opacity:.45}
+progress{width:100%;accent-color:#aff4ce;height:12px;margin:6px 0 12px}
+output{font:15px monospace;color:#aff4ce}pre{font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+details{margin:12px 0}summary{color:#aff4ce}#stop{flex:1}#error{color:#ffad90}
+#talk{font-size:24px;padding:22px;border-radius:50px;margin:14px 0 8px}
+#talk.on{background:#ffb199;color:#391600}
+#phone{text-align:center}
+#captions{margin:16px 0;border-left:3px solid #aff4ce;padding-left:12px}
+#transcript{font-size:19px;line-height:1.4;overflow-wrap:anywhere;margin:6px 0;max-height:9em;overflow:auto}
+#notice{color:#ffbf95}
+</style>
+<main>
+<header>◖))) VOICE LAB <span>VOICE TEST</span></header>
+<h1>Voice conversation</h1>
+<div id="phone" hidden>
+<select id="session" aria-label="Session type"><option value="chat">Conversation · no wake word</option><option value="trial">Scripted interruption trial</option></select><button class="primary" id="talk">Talk</button>
+<output id="micstatus">Microphone off</output>
+<p>Keep Safari open. Mute ends the session and clears your voice profile.</p></div>
+<p id="intro">The demo sends synthetic speech to the detector after two seconds. Or choose a recording from Files. Python checks it for speech while your Mac plays the response.</p>
+<p id="error" role="alert"></p>
+<section aria-live="polite">
+<div class="row"><strong id="status">Connecting…</strong><output id="time">—</output></div>
+<div id="enroll" hidden>
+<p>Read aloud alone until the bar fills, then pause.</p>
+<strong>“I am setting up my voice today. I like to ask questions about the world and learn how things work.”</strong>
+<progress id="progress" value="0" max="1"></progress></div>
+<div id="captions">
+<small id="asr">Heard · English</small> <output id="matchscore"></output>
+<div id="transcript" dir="auto">Waiting for speech…</div>
+<small id="notice"></small>
+</div>
+<div id="reply" hidden><small>Agent reply</small><p id="answer"></p><output id="interruptions"></output></div>
+<details id="scriptbox"><summary>Agent script · full response</summary><p id="script"></p></details>
+<p class="row">Speech probability <output id="score">—</output></p>
+<progress id="vad" value="0" max="1"></progress>
+<div class="row"><small>Input level</small><output id="level">—</output></div>
+<progress id="meter" value="0" max="60"></progress>
+<div id="result"></div>
+</section>
+<div id="trial-fields"><label>Optional recording · WAV or M4A<input id="file" type="file" accept=".wav,.m4a,audio/wav,audio/mp4"></label>
+<label>Scenario<select id="scenario"></select></label>
+<div class="row">
+<label>Should it stop?<select id="expected"><option value="unknown">Unlabelled</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+<label>Onset in ms<input type="number" id="onset" min="0" placeholder="Optional"></label>
+</div>
+</div>
+<details><summary>Detection settings</summary>
+<label>Voice match threshold · higher is stricter<input id="match" type="number" step=".01" min=".25" max=".90" value=".50"></label>
+<div class="row">
+<label>Threshold<input id="threshold" type="number" value="0.5" min="0.01" max="1" step="0.01"></label>
+<label>Speech in ms<input id="minimum" type="number" min="1" max="10000" value="96"></label></div>
+<label>Mac output label<select id="mode"><option>headphones</option><option>speakers</option></select></label>
+</details>
+<div class="row"><button id="run" class="primary" disabled>Run demo</button><button id="stop" disabled>Stop</button></div>
+
+<button id="save" hidden>Update last trial label</button>
+<pre id="metrics"></pre>
+<small>Use a trusted network. Audio goes to the Mac during trials and temporary files are removed after processing. Only trial data is logged.</small>
+</main>
+<script>
+const el=id=>document.getElementById(id), key=location.hash.slice(1);
+let last,uploading=false;
+['Silence','Target speaker','Nearby speaker','Music','TV dialogue','Cough or noise','Acknowledgement','Overlapping voices','Wait or stop','Playback leakage'].forEach((s,i)=>{
+ const id='S'+String(i+1).padStart(2,'0');el('scenario').add(new Option(id+' · '+s,id))
+});
+async function request(path,data){
+ const r=await fetch('/'+path,{method:data===undefined?'GET':'POST',headers:{'X-Key':key},body:data});
+ const result=await r.json();if(!r.ok)throw Error(result.error||'Scan the current QR code again.');return result
+}
+function params(names){return new URLSearchParams(names.split(' ').map(id=>[id,el(id).value]))}
+let mic=null, socket=null, starting=false, running=false;
+function controls(){
+ const busy=running||!!socket||uploading;
+ const chat=!el('phone').hidden&&el('session').value==='chat';
+ el('trial-fields').hidden=chat;
+ el('scriptbox').hidden=chat;
+ el('match').parentElement.hidden=!chat;
+ el('stop').hidden=chat;
+ el('reply').hidden=!chat;
+ el('run').hidden=chat&&(!mic||busy);
+ el('enroll').hidden=!(chat&&!busy&&!mic)&&el('status').textContent!=='Enrolling';
+ el('talk').disabled=starting||(!mic&&busy);
+ el('talk').textContent=starting?'Opening…':mic?'Mute microphone':el('session').value==='chat'?'Talk · Enroll voice':'Talk';
+ el('talk').classList.toggle('on',!!mic);
+ el('micstatus').textContent=mic?(socket?'● Mic on · Sending to Mac':'● Mic on · Local only'):'Microphone off';
+ el('file').disabled=!!mic;
+ el('session').disabled=busy||starting;
+
+ el('run').disabled=busy||starting;
+ el('run').textContent=mic?(el('session').value==='chat'?'Start conversation':'Start next trial'):el('file').files.length?'Run recording':'Run demo';
+ el('stop').disabled=!busy;
+}
+function mute(){
+ const previous=mic;
+ mic=null;
+ if(socket){socket.close();socket=null}
+ previous?.stream.getTracks().forEach(t=>t.stop());
+ previous?.ctx.close();
+ controls();
+}
+function startTrial(){
+ if(!mic||socket)return;
+ el('metrics').textContent=el('error').textContent='';
+ el('status').textContent='Connecting…';
+ const ws=socket=new WebSocket('wss://'+location.host+'/mic');
+ let ready=false,finished=false;
+ controls();
+ ws.onopen=()=>{
+   if(socket!==ws)return;
+   ws.send(JSON.stringify({...Object.fromEntries(params('scenario expected onset mode threshold minimum session match')),key,rate:mic.ctx.sampleRate}));
+ };
+ ws.onmessage=e=>{
+   if(socket!==ws)return;
+   if(e.data==='ready'){ready=true;return}
+   finished=true;
+   if(e.data!=='done')el('error').textContent=JSON.parse(e.data).error;
+ };
+ ws.onclose=()=>{
+   if(socket!==ws)return;
+   socket=null;
+   if(!finished){mute();el('error').textContent='Connection lost. Tap Talk to reconnect.'}
+   controls();
+ };
+ mic.node.port.onmessage=e=>{
+   if(ready&&ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<mic.ctx.sampleRate*.24)ws.send(e.data);
+ };
+}
+el('talk').onclick=async()=>{
+ if(mic){mute();return}
+ starting=true;controls();el('error').textContent='';
+ let ctx,stream;
+ try{
+   if(!navigator.mediaDevices?.getUserMedia)throw Error('Open the trusted HTTPS link in Safari.');
+   ctx=new AudioContext({latencyHint:'interactive'});
+   await ctx.resume();
+   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+   await ctx.audioWorklet.addModule('/mic.js');
+   const node=new AudioWorkletNode(ctx,'voice-mic',{channelCount:1,channelCountMode:'explicit'});
+   const input=ctx.createMediaStreamSource(stream);
+   input.connect(node).connect(ctx.destination); // Worklet output is always silent.
+   if(document.hidden||!stream.active)throw Error('Keep Safari in the foreground.');
+   mic={ctx,stream,input,node};
+   stream.getAudioTracks()[0].onended=()=>{if(mic?.stream===stream)mute()};
+   startTrial();
+ }catch(e){
+   stream?.getTracks().forEach(t=>t.stop());ctx?.close();mic=null;
+   el('error').textContent=e.name==='NotAllowedError'?'Allow microphone access in Safari, then tap Talk.':e.message;
+ }finally{starting=false;controls()}
+};
+window.addEventListener('pagehide',mute);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)mute()});
+
+async function poll(){
+ let delay=900;
+ try{
+ const s=await request('state'),active=['Preparing','Listening','Interrupted','Thinking','Speaking','Hearing speech','Enrolling','Pause briefly'].includes(s.status);
+ delay=active||socket?140:600;
+ running=active;
+ el('phone').hidden=!s.talk;
+ el('intro').hidden=s.talk;
+ controls();
+ if(uploading)return;
+ el('status').textContent=s.status;
+ el('enroll').hidden=!(s.status==='Enrolling'||(!active&&s.talk&&el('session').value==='chat'&&!mic));
+ el('progress').value=s.enrollment||0;
+ el('matchscore').textContent=s.similarity==null?'':' · Match '+s.similarity.toFixed(2);
+ el('asr').textContent=(s.partial?'Live draft':'Heard')+' · '+(s.chat?s.chat_model:'English');
+ const transcript=el('transcript');
+ const words=s.transcript||(s.caption_notice?'—':s.result?'No words recognized':'Waiting for speech…');
+ if(transcript.textContent!==words){transcript.textContent=words;transcript.scrollTop=transcript.scrollHeight}
+ el('notice').textContent=s.caption_notice||'';
+ el('script').textContent=s.script||'';
+
+ el('answer').textContent=s.answer||'Waiting for your question…';
+ el('interruptions').textContent='Interruptions · '+(s.interruptions||0);
+ el('time').textContent=s.elapsed!=null?s.elapsed.toFixed(2)+' s':'—';
+ el('score').textContent=s.probability?.toFixed(3)??'—';
+ el('level').textContent=s.db!=null?s.db+' dBFS':'—';
+ el('vad').value=s.probability||0;el('meter').value=(s.db??-60)+60;
+
+ const r=s.result;
+ el('save').hidden=!r||r.cancelled||el('trial-fields').hidden;
+ el('result').textContent=r&&!r.cancelled?(r.interrupted?'Stopped at '+Math.round(r.decision_ms)+' ms':'No interruption')+' · '+r.scenario+' · VAD '+(r.vad_ms?.toFixed(2)??'—')+' ms/frame':'';
+ if(r&&last!==r.id){last=r.id}
+ if(s.error)el('error').textContent=s.error;
+ }catch(e){el('status').textContent='Disconnected';el('error').textContent=e.message}
+ finally{setTimeout(poll,delay)}
+}
+el('file').onchange=()=>el('run').textContent=el('file').files.length?'Run trial':'Run demo';
+el('run').onclick=async()=>{
+ if(mic){startTrial();return}
+ const file=el('file').files[0];
+ if(file&&file.size>24000000){el('error').textContent='Choose a recording up to 24 MB.';return}
+ uploading=true;el('run').disabled=true;el('status').textContent='Uploading…';el('metrics').textContent=el('error').textContent='';
+ const p=params('scenario expected onset mode threshold minimum');p.set('suffix',file?file.name.slice(file.name.lastIndexOf('.')):'.demo');if(!file)p.set('scenario','demo');
+ try{await request('run?'+p,file||'demo')}catch(e){el('error').textContent=e.message}finally{uploading=false}
+};
+el('stop').onclick=()=>{
+ if(socket){socket.close();socket=null;controls()}
+ request('stop','').catch(e=>el('error').textContent=e.message);
+};
+el('save').onclick=async()=>{
+ const p=params('expected onset');p.set('id',last);
+ try{const m=await request('label?'+p,'');el('metrics').textContent='All trials · '+m.trials+'\n'+Object.entries(m).slice(1).map(([k,v])=>k+'  '+(v==null?'unavailable':Number(v.toFixed(3)))).join('\n');el('error').textContent=''}
+ catch(e){el('error').textContent=e.message}
+};
+el('session').onchange=controls;
+el('scenario').value='S02';
+poll();
+</script>
+</html>

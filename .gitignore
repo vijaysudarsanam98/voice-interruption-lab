@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+runs/
+*.wav
+*.m4a
+*.aiff
+.DS_Store
+.voice-tls/
+models/

@@ -1,0 +1,37 @@
+[project]
+name = "voice-interruption-lab"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy",
+    "sounddevice",
+    "rich",
+    "psutil",
+    "onnxruntime",
+    "silero-vad==6.2.0",
+    "soxr",
+    "soundfile",
+    "qrcode>=8.3.1",
+    "aiohttp>=3.14.5",
+    "cryptography>=51.0.1",
+    "sherpa-onnx>=2.0.4",
+]
+
+[tool.uv]
+# Only use the ONNX asset from silero-vad.
+exclude-dependencies = ["torch", "torchaudio"]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+voice-lab = "voice_lab.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.12"]
+build-backend = "uv_build"
+[tool.uv.build-backend]
+module-name = "voice_lab"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
