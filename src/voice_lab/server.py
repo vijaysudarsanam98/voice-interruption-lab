@@ -1,9 +1,12 @@
 """Single-user phone remote. All model and device work runs off the HTTP loop."""
 
 import asyncio
+import base64
+import json
 import secrets
 import subprocess
 import tempfile
+from collections import deque
 from pathlib import Path
 from threading import Event
 
@@ -17,7 +20,7 @@ from .metrics import label, report, trials
 from .monitor import monitor
 from .playback import TEXT
 from .sample import Sample
-from .tls import context
+from .tls import context, identity
 from .transcript import Captions, compact_recognizer, recognizer
 
 
@@ -125,7 +128,7 @@ def application(
                     {
                         "talk": talk,
                         "asr": chat_model is not None,
-                        "chat_model": "Moonshine Tiny" if compact else "Zipformer",
+                        "chat_model": compact.name if compact else "Zipformer",
                         "transcript": captions.text,
                         "caption_notice": captions.notice,
                         "script": TEXT,
@@ -175,16 +178,43 @@ def application(
                 chat = await asyncio.to_thread(
                     Conversation, chat_model, output, silent, settings, update
                 )
+            phone = chat and hello.get("playback") == "phone"
+            if phone:
+                if not silent:
+                    chat.outbox = deque()
+                previous = None
             await ws.send_str("ready")
             async for msg in ws:
+                if (
+                    phone
+                    and msg.type == WSMsgType.TEXT
+                    and msg.data.startswith("ended:")
+                ):
+                    reply_id = chat.reply_id
+                    if msg.data == f"ended:{reply_id}":
+                        chat.ended = reply_id
+                    continue
                 if msg.type != WSMsgType.BINARY:
                     break
                 if trial and trial.done():
+                    if phone and "error" in state:
+                        await ws.send_json(state)
                     await ws.send_str("done")
                     break
                 mic.receive(msg.data)
                 if trial is None:
                     trial = begin(settings, source=mic, chat=chat)
+                # Drain worker commands on the 10 ms microphone cadence.
+                if phone:
+                    if state is not previous:
+                        previous = state
+                        await ws.send_json(previous)
+                    while chat.outbox:
+                        command = chat.outbox.popleft()
+                        if isinstance(command, bytes):
+                            await ws.send_bytes(command)
+                        else:
+                            await ws.send_str(command)
         except (KeyError, ValueError, TypeError, TimeoutError, RuntimeError) as error:
             await ws.send_json({"error": str(error)})
         finally:
@@ -223,10 +253,25 @@ def application(
     return app
 
 
-def serve(host, port, output=None, silent=False, talk=False, token=None):
+def serve(host, port, output=None, silent=False, talk=False, token=None, ios=False):
     token = token or secrets.token_urlsafe(24)
     phone_url = f"https://{host}:{port}/?live=1#{token}" if talk else None
     tls = context(host) if talk else None
+
+    if ios:
+        root, _ = identity(host)
+        config = Path("ios/VoiceLab/Connection.json")
+        with config.open("w") as file:
+            config.chmod(0o600)
+            json.dump(
+                dict(
+                    url=f"wss://{host}:{port}/mic",
+                    key=token,
+                    certificate=base64.b64encode(root.read_bytes()).decode(),
+                ),
+                file,
+            )
+        print("Rebuild VoiceLab in Xcode for this session.", flush=True)
 
     def display(_address):
         url = f"{'https' if talk else 'http'}://{host}:{port}/#{token}"

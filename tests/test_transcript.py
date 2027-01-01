@@ -66,3 +66,59 @@ def test_phrase_captions_finalize_short_command():
             captions.feed(np.zeros(512, np.float32), False)
     assert captions.text == "Wait!"
     assert not captions.thread.is_alive()
+
+
+def test_finished_phrase_rechecks_live_draft_and_keeps_short_commands():
+    from threading import Event
+    from types import SimpleNamespace
+
+    from voice_lab.transcript import Moonshine, PhraseCaptions
+
+    decoded = Event()
+
+    class Offline:
+        def __init__(self, text):
+            self.text = text
+
+        def create_stream(self):
+            return Stream()
+
+        def decode_stream(self, stream):
+            stream.result = SimpleNamespace(text=self.text)
+            decoded.set()
+
+    models = Moonshine(Offline("wait"), Offline("wait for the second pump"), "test")
+    with PhraseCaptions(models) as captions:
+        for _ in range(60):
+            captions.feed(np.zeros(512, np.float32), False)
+        assert decoded.wait(1)
+    assert captions.text == "wait for the second pump"
+    with PhraseCaptions(models) as captions:
+        for _ in range(40):
+            captions.feed(np.zeros(512, np.float32), False)
+    assert captions.text == "wait"
+
+
+def test_slow_draft_does_not_discard_words():
+    from types import SimpleNamespace
+
+    from voice_lab.transcript import PhraseCaptions
+
+    class Offline:
+        def create_stream(self):
+            return SimpleNamespace(
+                accept_waveform=lambda rate, samples: setattr(
+                    self, "length", len(samples)
+                )
+            )
+
+        def decode_stream(self, stream):
+            stream.result = SimpleNamespace(text=str(self.length))
+
+    captions = PhraseCaptions(Offline())
+    for _ in range(100):
+        captions.feed(np.zeros(512, np.float32), False)
+    with captions:
+        pass
+    assert captions.text == str(100 * 512)
+    assert not captions.notice

@@ -2,6 +2,22 @@
 
 The iPhone interface offers a wake-word-free conversation with a session-enrolled voice and a separate scripted baseline in which any sustained speech can interrupt playback. No benchmark results are available yet.
 
+**Want to contribute?** [Run the tests and pick a first pull request](CONTRIBUTING.md). The Python tests work without an iPhone or downloaded speech models.
+
+## Run the native iPhone app from Xcode
+
+Use the Mac setup and model downloads under **Conversation setup**. Connect the iPhone to Xcode and keep both devices on the same private Wi-Fi. USB is for installation and debugging. The app uses a secure WebSocket over Wi-Fi for audio.
+
+1. With Ollama running, run `uv run voice-lab phone --ios` from the repository root. Leave it running.
+2. Open `ios/VoiceLab.xcodeproj`, choose your development team in Signing & Capabilities and select your iPhone (iOS 17 or newer). Use a unique bundle ID if needed. Press Run.
+3. Tap **Talk · Enroll voice**, allow Local Network and Microphone access, and read the passage alone in quiet surroundings. Pause and wait for Listening. Keep the app in the foreground.
+4. Ask for a two-sentence story. During the reply, have another person say “Wait, tell me about the ocean.” Repeat with your own voice. Compare the match score, decision and stop count. Add loud background sound after enrollment and repeat at the same phone volume and distance. Get consent from anyone whose voice may be captured.
+5. Tap **End conversation** before changing the similarity threshold or enrolling again. Backgrounding also ends the session.
+
+The Mac handles voice detection, speaker matching, English transcription, chat, synthesis and stop decisions. The app captures mic audio throughout playback and plays the returned 16 kHz mono audio. It uses the default iOS audio mode without explicit voice processing. Loudspeaker echo, background speech and overlapping voices can affect decisions. Use headphones as a control. A visible transcript may include rejected speech.
+
+Each server start writes the private session key, address and public CA to the ignored `ios/VoiceLab/Connection.json`. Rebuild after restarting the server. Keep the built app and configuration private. No certificate profile is needed for the native app. Safari instructions below use Mac playback.
+
 ## Watch the live transcript on your Mac
 
 When you run `uv run voice-lab phone --talk`, open the **Mac monitor** link printed by Python in your Mac browser. The monitor listens on loopback only, one port above the phone server (8766 by default). Use the full link including its private session key. Scan the QR code on the monitor with the iPhone to load the current conversation page.
@@ -68,13 +84,17 @@ mkdir -p models
 model=sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27
 curl -fL --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$model.tar.bz2" -o models/moonshine.tar.bz2
 tar -xjf models/moonshine.tar.bz2 -C models
+# Higher accuracy final transcripts
+model=sherpa-onnx-moonshine-base-en-quantized-2026-02-27
+curl -fL --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$model.tar.bz2" -o models/moonshine-base.tar.bz2
+tar -xjf models/moonshine-base.tar.bz2 -C models
 # Scripted trials and fallback
 model=sherpa-onnx-streaming-zipformer-en-2023-06-26
 curl -fL --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$model.tar.bz2" -o models/english.tar.bz2
 tar -xjf models/english.tar.bz2 -C models '*/tokens.txt' '*/*.int8.onnx'
 ```
 
-Conversation mode uses quantized Moonshine Tiny for English. A background thread revisits the current phrase every 12 frames (about 384 ms), then finishes it after a pause. Live drafts can change. The Mac monitor shows up to four finished phrases and their decisions. Clear the session with Mute. Zipformer provides streaming captions in scripted trials and is the fallback if Moonshine is missing. Scripted playback decisions use VAD alone. Conversation decisions also use voice similarity and the recognized words. Captions add CPU and memory usage, so keep the model configuration consistent when comparing runs. If the model is missing, VAD runs alone. Current text is available to anyone with the session link until the next trial or server shutdown. Transcripts are excluded from JSONL logs.
+Conversation mode uses Moonshine Tiny for live drafts and short commands. Moonshine Base transcribes completed phrases with at least 1.6 seconds of buffered audio including the pause. If only one model is installed, it handles both tasks. A background thread revisits the current phrase every 12 frames (about 384 ms), then finishes it after a pause. Live drafts can change. The Mac monitor shows up to four finished phrases and their decisions. Clear the session with Mute. Zipformer provides streaming captions in scripted trials and is the fallback if Moonshine is missing. Scripted playback decisions use VAD alone. Conversation decisions also use voice similarity and the recognized words. Captions add CPU and memory usage, so keep the model configuration consistent when comparing runs. If the model is missing, VAD runs alone. Current text is available to anyone with the session link until the next trial or server shutdown. Transcripts are excluded from JSONL logs.
 
 ## Demo or file replay without microphone access
 

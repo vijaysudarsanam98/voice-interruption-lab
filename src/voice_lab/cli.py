@@ -45,6 +45,11 @@ def main():
                 action="store_true",
                 help="Enable local HTTPS and the phone microphone",
             )
+            p.add_argument(
+                "--ios",
+                action="store_true",
+                help="Enable talk and configure the Xcode client",
+            )
             address = p.add_mutually_exclusive_group()
             address.add_argument("--host", default="127.0.0.1")
             address.add_argument("--wifi", action="store_true")
@@ -74,6 +79,8 @@ def main():
         elif cmd == "prepare":
             print(prepare())
         elif cmd == "phone":
+            if args["ios"]:
+                args["talk"] = True
             if args.pop("wifi") or (args["talk"] and args["host"] == "127.0.0.1"):
                 args["host"] = subprocess.check_output(
                     ["ipconfig", "getifaddr", "en0"], text=True

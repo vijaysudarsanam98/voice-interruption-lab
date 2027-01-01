@@ -68,3 +68,36 @@ def test_ack_and_stop(session):
     assert not c.gate(True) and c.player
     c.words = "Stop!"
     assert c.gate(True) and not c.player and not c.pending
+
+
+def test_phone_duplex(session, tmp_path):
+    from collections import deque
+    from concurrent.futures import Future
+
+    import soundfile as sf
+
+    c = session
+    c.silent = False
+    c.outbox = deque()
+    path = tmp_path / "speech.aiff"
+    sf.write(path, np.ones(16000) * 0.25, 16000)
+    for reply in (1, 2):
+        c.pending = Future()
+        c.pending.set_result(("Hello", path.read_bytes()))
+        c.check_reply()
+        packet = c.outbox.popleft()
+        assert int.from_bytes(packet[:4], "little") == reply
+        assert np.allclose(np.frombuffer(packet[4:], "<f4"), 0.25)
+        assert c.player.stream is None
+        if reply == 1:
+            c.speaker.value = 0.1
+            assert not c.gate(False) and not c.outbox
+            c.speaker.value = 0.8
+            assert c.gate(False) and c.outbox.popleft() == "stop:1"
+        else:
+            c.ended = 1
+            c.check_reply()
+            assert c.player
+            c.ended = 2
+            c.check_reply()
+            assert not c.player and not c.outbox

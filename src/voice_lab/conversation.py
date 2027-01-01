@@ -17,7 +17,7 @@ from .experiment import log
 from .interruption import Policy
 from .playback import Playback
 from .speaker import Speaker
-from .transcript import Captions, PhraseCaptions
+from .transcript import MAX_PHRASE_FRAMES, Captions, PhraseCaptions
 from .vad import Silero
 
 MODEL = "qwen2.5:1.5b"
@@ -96,12 +96,16 @@ class Conversation:
         self.quiet = 0
         self.start = time.monotonic()
         self.next_update = 0
+        self.outbox = None
+        self.reply_id = self.ended = 0
 
     def cancel_reply(self):
         if self.pending:
             self.pending.cancel()
             self.pending = None
         if self.player:
+            if self.outbox is not None and self.ended != self.reply_id:
+                self.outbox.append(f"stop:{self.reply_id}")
             self.player.stop = True
             if self.player.stream:
                 self.player.stream.abort()
@@ -110,7 +114,12 @@ class Conversation:
 
     def check_reply(self):
         if self.player and (
-            self.player.finished or (self.silent and time.monotonic() >= self.end)
+            self.player.finished
+            or (self.silent and time.monotonic() >= self.end)
+            or (
+                self.outbox is not None
+                and (self.ended == self.reply_id or time.monotonic() >= self.end + 3)
+            )
         ):
             self.cancel_reply()
         if self.pending and self.pending.done():
@@ -121,7 +130,16 @@ class Conversation:
             with tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / "reply.aiff"
                 path.write_bytes(audio)
-                self.player = Playback(path, self.output, self.silent)
+                self.player = Playback(
+                    path, self.output, self.silent or self.outbox is not None
+                )
+            if self.outbox is not None:
+                # Reply ID followed by mono float32 PCM at 16 kHz, little endian.
+                self.reply_id += 1
+                self.outbox.append(
+                    self.reply_id.to_bytes(4, "little")
+                    + self.player.audio.astype("<f4").tobytes()
+                )
             self.end = time.monotonic() + self.player.duration
             if self.player.stream:
                 self.player.stream.start()
@@ -222,7 +240,7 @@ class Conversation:
             self.phrase.append(chunk.copy())
             self.caption.feed(chunk, False)
         self.words = self.caption.text
-        if self.quiet >= PAUSE_FRAMES or len(self.phrase) >= 625:
+        if self.quiet >= PAUSE_FRAMES or len(self.phrase) >= MAX_PHRASE_FRAMES:
             self.finish_caption()
             self.gate(True)
             if self.words:
